@@ -1,0 +1,397 @@
+---
+description: Integration with LemonChat backend API
+---
+
+# LemonChat Backend Integration
+
+## Backend Location
+
+**Repository**: `/Users/jakerains/Projects/PJ-Vercel-LemonChat`
+
+**Tech Stack**: Next.js 15, Neon PostgreSQL, Stack Auth
+
+**URLs**:
+- Development: `http://localhost:3000`
+- Production: `https://lemonch.at`
+
+## API Endpoints Used by LemonHelper
+
+### OAuth Endpoints
+
+#### 1. Authorization
+```
+GET /api/oauth/authorize
+```
+
+**Query Parameters**:
+- `client_id=lemonchat-capture-helper`
+- `response_type=code`
+- `redirect_uri=lemonchat://oauth/callback`
+- `scope=meetings:write device:register`
+- `code_challenge=<sha256_hash>`
+- `code_challenge_method=S256`
+- `state=<random_string>`
+
+**Response**: Redirects to `/oauth/landing?code=<code>&state=<state>`
+
+#### 2. Token Exchange
+```
+POST /api/oauth/token
+Content-Type: application/json
+```
+
+**Request Body**:
+```json
+{
+  "grant_type": "authorization_code",
+  "code": "<authorization_code>",
+  "client_id": "lemonchat-capture-helper",
+  "redirect_uri": "lemonchat://oauth/callback",
+  "code_verifier": "<original_verifier>"
+}
+```
+
+**Response**:
+```json
+{
+  "access_token": "eyJhbGc...",
+  "refresh_token": "eyJhbGc...",
+  "token_type": "Bearer",
+  "expires_in": 3600
+}
+```
+
+#### 3. Token Refresh
+```
+POST /api/oauth/refresh
+Content-Type: application/json
+```
+
+**Request Body**:
+```json
+{
+  "grant_type": "refresh_token",
+  "refresh_token": "<refresh_token>",
+  "client_id": "lemonchat-capture-helper"
+}
+```
+
+**Response**:
+```json
+{
+  "access_token": "eyJhbGc...",
+  "token_type": "Bearer",
+  "expires_in": 3600
+}
+```
+
+### Meeting Upload Endpoint
+
+```
+POST /api/meetings/upload
+Authorization: Bearer <access_token>
+Content-Type: application/json
+```
+
+**Request Body**:
+```json
+{
+  "id": "meeting-uuid",
+  "title": "Team Standup - 2025-01-15",
+  "transcript": [
+    {
+      "text": "Hello everyone",
+      "speaker": "John Doe",
+      "timestamp": 1234567890,
+      "confidence": 0.95
+    }
+  ],
+  "participants": ["John Doe", "Jane Smith"],
+  "startTime": 1234567890000,
+  "endTime": 1234571490000,
+  "duration": 3600,
+  "metadata": {
+    "source": "lemonchat-helper",
+    "version": "0.2.0",
+    "sttProvider": "deepgram",
+    "audioSource": "native-tap",
+    "platform": "darwin"
+  }
+}
+```
+
+**Response**:
+```json
+{
+  "success": true,
+  "meetingId": "meeting-uuid",
+  "processingStatus": "queued"
+}
+```
+
+### WebSocket STT Proxy (Optional)
+
+For cloud STT providers that require server-side credentials:
+
+```
+WS /api/stt/stream
+Authorization: Bearer <access_token>
+```
+
+**Message Format**:
+```json
+{
+  "type": "audio",
+  "data": "<base64_audio_chunk>"
+}
+```
+
+**Response**:
+```json
+{
+  "type": "partial",
+  "text": "Hello world",
+  "speaker": "Speaker 1"
+}
+```
+
+## Data Models
+
+### Meeting
+```typescript
+interface Meeting {
+  id: string;
+  title: string;
+  transcript: TranscriptSegment[];
+  participants: string[];
+  startTime: number;      // Unix timestamp (ms)
+  endTime: number;        // Unix timestamp (ms)
+  duration: number;       // Seconds
+  metadata: MeetingMetadata;
+}
+
+interface TranscriptSegment {
+  text: string;
+  speaker?: string;
+  timestamp: number;      // Offset from start (ms)
+  confidence?: number;    // 0-1
+}
+
+interface MeetingMetadata {
+  source: 'lemonchat-helper';
+  version: string;        // App version
+  sttProvider: 'deepgram' | 'assemblyai' | 'local';
+  audioSource?: 'native-tap' | 'web-audio';
+  platform: 'darwin' | 'win32' | 'linux';
+  avgLatencyMs?: number;
+}
+```
+
+### OAuth Client
+```typescript
+interface OAuthClient {
+  id: 'lemonchat-capture-helper';
+  name: 'LemonChat Capture Helper';
+  redirectUris: ['lemonchat://oauth/callback'];
+  scopes: ['meetings:write', 'device:register'];
+}
+```
+
+## Authentication Flow
+
+```
+LemonHelper                         LemonChat Backend
+    |                                       |
+    |-- GET /api/oauth/authorize ---------->|
+    |   (with PKCE challenge)               |
+    |                                       |
+    |<------ 302 Redirect to /oauth/landing-|
+    |   (with authorization code)           |
+    |                                       |
+    |-- Deep link: lemonchat://oauth/... ---|
+    |                                       |
+    |-- POST /api/oauth/token ------------->|
+    |   (exchange code for tokens)          |
+    |                                       |
+    |<------ { access_token, refresh_token }|
+    |                                       |
+    |-- Store tokens in keychain            |
+    |                                       |
+    |-- POST /api/meetings/upload --------->|
+    |   Authorization: Bearer <token>       |
+    |                                       |
+    |<------ { success: true }--------------|
+```
+
+## Upload Service
+
+**Location**: [src/renderer/services/upload-service.ts](mdc:src/renderer/services/upload-service.ts)
+
+**Features**:
+- Background upload queue (IndexedDB)
+- Automatic retry with exponential backoff
+- Idempotency keys (prevent duplicates)
+- Offline support (queue when offline)
+- Progress tracking
+
+**Usage**:
+```typescript
+const uploadService = new UploadService('https://lemonch.at');
+await uploadService.init();
+
+const meeting: MeetingUpload = {
+  id: crypto.randomUUID(),
+  title: 'Team Meeting',
+  transcript: segments,
+  participants: ['John', 'Jane'],
+  startTime: Date.now(),
+  endTime: Date.now() + 3600000,
+  duration: 3600,
+  metadata: {
+    source: 'lemonchat-helper',
+    version: '0.2.0',
+    sttProvider: 'deepgram',
+  },
+};
+
+await uploadService.queueUpload(meeting);
+```
+
+## Backend Integration Requirements
+
+### Required Backend Changes (in PJ-Vercel-LemonChat)
+
+1. **OAuth Routes** (Done)
+   - `app/api/oauth/authorize/route.ts`
+   - `app/api/oauth/token/route.ts`
+   - `app/api/oauth/refresh/route.ts`
+   - `app/(marketing)/oauth/landing/page.tsx`
+
+2. **Meeting Upload Route**
+   - `app/api/meetings/upload/route.ts`
+   - Validate Bearer token
+   - Store transcript in database
+   - Queue for "brevity" processing (summaries, action items)
+
+3. **Database Schema**
+   ```sql
+   CREATE TABLE meetings (
+     id UUID PRIMARY KEY,
+     user_id UUID NOT NULL,
+     title TEXT,
+     transcript JSONB,
+     participants TEXT[],
+     start_time TIMESTAMP,
+     end_time TIMESTAMP,
+     duration INTEGER,
+     metadata JSONB,
+     created_at TIMESTAMP DEFAULT NOW()
+   );
+   
+   CREATE TABLE oauth_authorization_codes (
+     code TEXT PRIMARY KEY,
+     user_id UUID NOT NULL,
+     client_id TEXT,
+     code_challenge TEXT,
+     expires_at TIMESTAMP
+   );
+   ```
+
+4. **OAuth Client Registration**
+   - Store client configuration
+   - Validate redirect URIs
+   - Verify PKCE challenges
+
+## Environment Variables
+
+### LemonHelper (This Project)
+```bash
+# Development
+NODE_ENV=development
+
+# Force dev mode in packaged app
+LEMONCHAT_DEV_MODE=true
+```
+
+### LemonChat Backend (PJ-Vercel-LemonChat)
+```bash
+# OAuth
+OAUTH_CLIENTS='{
+  "lemonchat-capture-helper": {
+    "name": "LemonChat Capture Helper",
+    "redirectUris": ["lemonchat://oauth/callback"]
+  }
+}'
+
+# JWT
+JWT_SECRET=<random_secret>
+JWT_ACCESS_TOKEN_EXPIRY=3600
+JWT_REFRESH_TOKEN_EXPIRY=2592000
+```
+
+## Error Handling
+
+### Client-Side
+```typescript
+try {
+  const result = await uploadService.queueUpload(meeting);
+  console.log('Upload queued:', result);
+} catch (error) {
+  if (error.message.includes('401')) {
+    // Token expired, refresh and retry
+    await refreshToken();
+    await uploadService.queueUpload(meeting);
+  } else {
+    // Other error, show to user
+    alert(`Upload failed: ${error.message}`);
+  }
+}
+```
+
+### Server-Side
+```typescript
+// app/api/meetings/upload/route.ts
+export async function POST(req: NextRequest) {
+  try {
+    const token = req.headers.get('authorization')?.replace('Bearer ', '');
+    if (!token) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    
+    const user = await verifyToken(token);
+    if (!user) {
+      return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
+    }
+    
+    const meeting = await req.json();
+    
+    // Validate meeting data
+    if (!meeting.id || !meeting.transcript) {
+      return NextResponse.json({ error: 'Invalid meeting data' }, { status: 400 });
+    }
+    
+    // Store in database
+    await db.meetings.create({ ...meeting, userId: user.id });
+    
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error('Meeting upload error:', error);
+    return NextResponse.json({ error: 'Internal error' }, { status: 500 });
+  }
+}
+```
+
+## Testing Backend Integration
+
+### Local Development
+1. Start LemonChat backend: `cd PJ-Vercel-LemonChat && npm run dev`
+2. Start LemonHelper: `cd lemonchat-helper && npm run dev`
+3. Ensure both use `localhost:3000`
+4. Test OAuth flow
+5. Test meeting upload
+
+### Production Testing
+1. Deploy backend to Vercel: `https://lemonch.at`
+2. Build LemonHelper: `npm run package:mac`
+3. Install and run packaged app
+4. Test full flow end-to-end

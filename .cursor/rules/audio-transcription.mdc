@@ -1,0 +1,285 @@
+---
+description: Audio capture and transcription pipeline architecture
+---
+
+# Audio Capture & Transcription System
+
+## Overview
+
+LemonHelper supports **dual audio capture** and **dual transcription** paths for maximum flexibility and reliability.
+
+## Audio Capture Paths
+
+### 1. Native macOS Audio (Preferred on 14.2+)
+
+**Service**: [NativeAudioCaptureService](mdc:src/renderer/services/native-audio-capture.ts)
+
+**Flow**:
+```
+System Audio → Core Audio Tap → Swift Helper → 
+→ Main Process → IPC → Renderer → Float32Array
+```
+
+**Benefits**:
+- No third-party software required
+- Per-app or system-wide capture
+- More reliable on modern macOS
+
+**Limitations**:
+- macOS 14.2+ only
+- Requires Swift helper binary
+
+### 2. Traditional Web Audio API
+
+**Service**: [AudioCaptureService](mdc:src/renderer/services/audio-capture.ts)
+
+**Flow**:
+```
+Microphone → getUserMedia → AudioContext
+System Audio → Virtual Driver (BlackHole) → getUserMedia → AudioContext
+→ Combined Stream → AudioWorkletProcessor
+```
+
+**Benefits**:
+- Cross-platform (macOS, Windows, Linux)
+- Works on older macOS versions
+- Standard Web Audio API
+
+**Limitations**:
+- Requires virtual audio drivers for system audio
+- More complex setup for users
+
+## Transcription Paths
+
+### 1. Cloud STT (Real-Time)
+
+**Service**: [CloudSTTService](mdc:src/renderer/services/stt-service.ts)
+
+**Providers**:
+- **Deepgram** - Real-time WebSocket STT
+- **AssemblyAI** - Real-time WebSocket STT
+- **Google Cloud Speech** - gRPC streaming
+- **Azure Speech** - WebSocket
+
+**Flow**:
+```
+Audio Chunks (Float32Array) → STT Service → WebSocket → Cloud Provider
+→ Partial Transcripts → Final Transcripts → UI
+```
+
+**Configuration**:
+```typescript
+const sttService = new CloudSTTService({
+  onPartial: (text, speaker) => {
+    // Update live captions
+  },
+  onFinal: (segment) => {
+    // Store final transcript segment
+  },
+  onError: (error) => {
+    // Handle STT errors
+  },
+});
+
+await sttService.start(accessToken);
+```
+
+**Benefits**:
+- Real-time transcription
+- High accuracy
+- Speaker diarization
+- Punctuation and formatting
+
+### 2. Local STT (Offline)
+
+**Service**: [LocalTranscriptionService](mdc:src/renderer/services/local-transcription.ts)
+
+**Models** (via Transformers.js + ONNX):
+- **Whisper Tiny** - 40MB, 87-90% accuracy, fastest
+- **Whisper Base** - 75MB, 90-93% accuracy, balanced (default)
+- **Whisper Small** - 240MB, 93-95% accuracy
+- **Whisper Medium** - 760MB, 95-97% accuracy
+- **Moonshine Tiny** - 100MB, browser-optimized
+- **NVIDIA Parakeet TDT 0.6B** - 600MB, multilingual
+
+**Web Worker**: [transcription.worker.ts](mdc:src/renderer/workers/transcription.worker.ts)
+
+**Flow**:
+```
+Audio Chunks → Main Thread → Worker (postMessage) → 
+→ ONNX Runtime → Model Inference → Transcription → Main Thread
+```
+
+**Model Management**: [ModelManager](mdc:src/renderer/services/model-manager.ts)
+- Downloads models to browser cache
+- Tracks download progress
+- Estimates storage usage
+- Recommends models based on system
+
+**Benefits**:
+- Works offline
+- Privacy (no cloud uploads)
+- No API costs
+- Multilingual support
+
+**Limitations**:
+- Slower than cloud (not real-time)
+- Large model downloads
+- CPU/GPU intensive
+
+## STT Manager (Orchestration)
+
+**Service**: [STTManager](mdc:src/renderer/services/stt-manager.ts)
+
+Coordinates between cloud and local transcription:
+
+```typescript
+interface STTConfig {
+  provider: 'cloud' | 'local' | 'hybrid';
+  cloudService?: 'deepgram' | 'assemblyai';
+  localModel?: TranscriptionModel;
+  fallbackToLocal?: boolean;
+}
+
+const sttManager = new STTManager(config);
+await sttManager.startLiveTranscription(audioStream);
+```
+
+**Hybrid Mode**:
+1. Attempts cloud STT first
+2. Falls back to local if offline or cloud fails
+3. Queues segments for retry when connection restored
+
+## Audio Processing Pipeline
+
+### Input Processing
+```typescript
+// Audio captured as Float32Array chunks
+interface AudioChunk {
+  data: Float32Array;
+  sampleRate: number;
+  channels: number;
+  timestamp: number;
+}
+```
+
+### Mixing (Multi-Channel)
+```typescript
+// Combine mic + system audio
+const audioContext = new AudioContext();
+const micSource = audioContext.createMediaStreamSource(micStream);
+const systemSource = audioContext.createMediaStreamSource(systemStream);
+
+const merger = audioContext.createChannelMerger(2);
+micSource.connect(merger, 0, 0);      // Left channel
+systemSource.connect(merger, 0, 1);   // Right channel
+```
+
+### Volume Analysis
+```typescript
+// Calculate RMS volume level
+const sum = audioData.reduce((acc, val) => acc + Math.abs(val), 0);
+const rmsLevel = sum / audioData.length;
+setVolumeLevel(rmsLevel * 100); // Convert to 0-100
+```
+
+### Resampling
+```typescript
+// STT often requires 16kHz, audio might be 48kHz
+const resampledData = resample(audioData, 48000, 16000);
+```
+
+## Local Storage (Recordings)
+
+**Service**: [RecordingStorage](mdc:src/main/storage/recording-storage.ts)
+
+**Format**: Opus-compressed WebM
+- Codec: Opus (speech-optimized)
+- Bitrate: 32kbps (small file size)
+- Container: WebM
+
+**Metadata**: JSON sidecar files
+```json
+{
+  "id": "recording-uuid",
+  "timestamp": 1234567890,
+  "duration": 3600,
+  "sampleRate": 48000,
+  "channels": 2,
+  "format": "webm",
+  "codec": "opus"
+}
+```
+
+**Storage Location**:
+- macOS: `~/Library/Application Support/LemonHelper/recordings/`
+- Windows: `%APPDATA%/LemonHelper/recordings/`
+- Linux: `~/.config/LemonHelper/recordings/`
+
+**API**:
+```typescript
+await window.electronAPI.storage.saveRecording({
+  audioBlob: blob,
+  metadata: { duration, timestamp, ... },
+});
+
+const recordings = await window.electronAPI.storage.getRecordings(limit);
+```
+
+## Upload Queue
+
+**Service**: [UploadService](mdc:src/renderer/services/upload-service.ts)
+
+**Background Upload**:
+1. Meetings are queued after capture stops
+2. IndexedDB stores queue state
+3. Uploads happen automatically when online
+4. Retries with exponential backoff
+5. Idempotency keys prevent duplicates
+
+**Meeting Format**:
+```typescript
+interface MeetingUpload {
+  id: string;
+  title: string;
+  transcript: TranscriptSegment[];
+  participants: string[];
+  startTime: number;
+  endTime: number;
+  metadata: {
+    source: 'lemonchat-helper';
+    version: '0.2.0';
+    sttProvider: 'deepgram' | 'assemblyai' | 'local';
+  };
+}
+```
+
+## Best Practices
+
+### Audio Capture
+1. Always request microphone permission first
+2. Use native audio when available (macOS 14.2+)
+3. Fall back to virtual drivers gracefully
+4. Handle device changes (unplugged mic, etc.)
+5. Monitor volume levels for user feedback
+
+### Transcription
+1. Start with cloud STT for best UX
+2. Provide offline mode for privacy-conscious users
+3. Show download progress for large models
+4. Cache transcripts locally before upload
+5. Use speaker diarization when available
+
+### Error Handling
+1. Catch audio context creation failures
+2. Handle STT connection drops gracefully
+3. Retry uploads with exponential backoff
+4. Show clear error messages to users
+5. Log errors for debugging
+
+### Performance
+1. Use Web Workers for CPU-intensive tasks
+2. Resample audio efficiently
+3. Batch small audio chunks
+4. Monitor memory usage (models can be large)
+5. Clean up audio contexts when done

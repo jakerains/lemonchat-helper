@@ -1,0 +1,145 @@
+---
+description: Native macOS audio capture using Core Audio Process Tap API
+---
+
+# Native Audio Capture System
+
+## Overview
+
+LemonHelper uses **Apple's Core Audio Process Tap API** (macOS 14.2+) to capture system audio without requiring third-party virtual audio drivers like BlackHole or Soundflower.
+
+## Architecture
+
+### Swift Helper Binary (`mac-audio-tap`)
+
+**Location**: `native/mac-audio-tap/`
+
+A standalone Swift command-line tool that:
+- Lists audio-capable processes with `--list`
+- Captures system-wide audio with `--tap system`
+- Captures per-app audio with `--tap pid:<PID>`
+- Outputs raw PCM Float32 audio to stdout
+
+**Key Files**:
+- [main.swift](mdc:native/mac-audio-tap/Sources/MacAudioTapHelper/main.swift) - CLI entry point
+- [ProcessTap.swift](mdc:native/mac-audio-tap/Sources/MacAudioTapHelper/ProcessTap/ProcessTap.swift) - Core Audio tap implementation
+- [AudioProcessController.swift](mdc:native/mac-audio-tap/Sources/MacAudioTapHelper/ProcessTap/AudioProcessController.swift) - Process enumeration
+- [CoreAudioUtils.swift](mdc:native/mac-audio-tap/Sources/MacAudioTapHelper/ProcessTap/CoreAudioUtils.swift) - Audio utilities
+
+**Build**: `swift build --configuration release`
+
+**Output**: `native/bin/mac-audio-tap` (bundled with Electron app)
+
+### Electron Integration
+
+#### Main Process
+- [native-audio-tap.ts](mdc:src/main/capture/native-audio-tap.ts) - Process manager for Swift helper
+- [native-audio-bridge.ts](mdc:src/main/capture/native-audio-bridge.ts) - PCM data bridge
+- [native-audio-handlers.ts](mdc:src/main/ipc/native-audio-handlers.ts) - IPC handlers
+
+#### Renderer Process
+- [native-audio-capture.ts](mdc:src/renderer/services/native-audio-capture.ts) - Browser-side service
+
+## Data Flow
+
+```
+macOS System Audio
+    ↓
+Core Audio Process Tap API
+    ↓
+Swift Helper (mac-audio-tap)
+    ↓ (stdout PCM Float32)
+NativeAudioBridge (Main Process)
+    ↓ (IPC events)
+NativeAudioCaptureService (Renderer)
+    ↓
+STT Pipeline (Cloud/Local)
+```
+
+## API Usage
+
+### Check Availability
+```typescript
+const result = await window.electronAPI.nativeAudio.isAvailable();
+if (result.available) {
+  // macOS 14.2+ detected, Swift helper binary found
+}
+```
+
+### List Audio Processes
+```typescript
+const result = await window.electronAPI.nativeAudio.listProcesses();
+result.processes.forEach(proc => {
+  console.log(proc.name, proc.id, proc.audioActive);
+});
+```
+
+### Start System-Wide Capture
+```typescript
+await window.electronAPI.nativeAudio.start({ mode: 'system' });
+
+// Listen for audio data
+const cleanup = window.electronAPI.nativeAudio.onData((chunk) => {
+  const float32Data = new Float32Array(chunk.data);
+  // Process audio...
+});
+```
+
+### Start Per-App Capture
+```typescript
+await window.electronAPI.nativeAudio.start({ mode: { pid: 12345 } });
+```
+
+## Onboarding Integration
+
+The [Step3VirtualDriver.tsx](mdc:src/renderer/components/Onboarding/steps/Step3VirtualDriver.tsx) component:
+1. Checks for native audio availability on mount
+2. Shows "✅ Native Audio Capture Available" if supported
+3. Falls back to virtual driver setup on older macOS
+4. Updates onboarding state with `nativeAudioTap.available = true`
+
+## Capture Screen Integration
+
+The [CaptureScreen.tsx](mdc:src/renderer/components/Capture/CaptureScreen.tsx) component:
+1. Detects native audio availability on mount
+2. Shows "Use Native Audio Capture" checkbox when available
+3. Hides mic/system audio device selectors when native is enabled
+4. Routes to `NativeAudioCaptureService` instead of `AudioCaptureService`
+
+## Platform Requirements
+
+- **macOS**: 14.2+ (Sonoma) for native capture
+- **Windows/Linux**: Falls back to virtual audio drivers
+- **Permissions**: Microphone access (no screen recording needed for native!)
+
+## Benefits Over Virtual Drivers
+
+1. **No Installation** - Works out of the box on macOS 14.2+
+2. **Per-App Isolation** - Can capture specific apps (Zoom, Meet)
+3. **More Reliable** - No dependency on third-party software
+4. **Better UX** - Auto-detected during onboarding
+5. **Future-Proof** - Uses official Apple APIs
+
+## Troubleshooting
+
+### Swift Helper Not Found
+- Ensure binary is in `native/bin/mac-audio-tap`
+- Check `package.json` includes `native/bin/**/*` in `files` array
+- Verify electron-builder bundles the binary
+
+### macOS Version Check Fails
+- Uses `os.release()` to get kernel version
+- macOS 14.2 = kernel 23.2.0
+- Fallback to virtual drivers on older systems
+
+### Audio Tap Creation Fails
+- Requires macOS 14.2+ for `AudioHardwareCreateProcessTap`
+- Check entitlements include `com.apple.security.device.audio-input`
+- Verify helper binary has correct platform version
+
+## Swift Code Notes
+
+- All Core Audio tap types are `@available(macOS 14.2, *)`
+- Uses synchronous processing (no SwiftUI/Combine dependencies)
+- Outputs JSON for process list, raw PCM for audio
+- Handles graceful shutdown via SIGTERM

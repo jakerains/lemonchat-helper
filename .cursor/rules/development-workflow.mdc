@@ -1,0 +1,389 @@
+---
+description: Development workflow, build commands, and deployment
+---
+
+# Development Workflow
+
+## Quick Start
+
+```bash
+# Install dependencies
+npm install
+
+# Development mode (hot reload)
+npm run dev
+
+# Build for production
+npm run build
+
+# Run production build locally
+npm start
+
+# Package for distribution
+npm run package           # All platforms
+npm run package:mac       # macOS only
+npm run package:win       # Windows only
+npm run package:linux     # Linux only
+```
+
+## Project Setup
+
+### Dependencies
+- **Production**: Core runtime dependencies
+  - `electron` - Desktop framework
+  - `keytar` - OS keychain access
+  - `@huggingface/transformers` - Local AI models
+  - `date-fns` - Date utilities
+  - `ws` - WebSocket client
+
+- **Development**: Build and tooling
+  - `vite` - Frontend bundler
+  - `typescript` - Type checking
+  - `electron-builder` - Packaging
+  - `tailwindcss` - CSS framework
+  - `@radix-ui/*` - UI primitives
+
+### TypeScript Configuration
+
+**Main Process**: [tsconfig.main.json](mdc:tsconfig.main.json)
+- Target: ES2022
+- Module: CommonJS
+- Output: `dist/main/`
+- Includes: `src/main/`, `src/preload/`
+
+**Renderer**: Vite handles TypeScript compilation
+- Target: ES2020
+- Module: ESNext
+- Output: `dist/renderer/`
+
+## Development Mode
+
+### Starting Dev Server
+
+```bash
+npm run dev
+```
+
+Runs two processes concurrently:
+1. **Main Process** - `tsc --watch` (TypeScript compiler)
+2. **Renderer Process** - `vite` (Dev server with HMR)
+
+**Output**:
+- Main: `dist/main/` (compiled on save)
+- Renderer: In-memory (served by Vite)
+
+**Environment**:
+- `NODE_ENV=development`
+- Backend: `http://localhost:3000`
+- Hot Module Replacement (HMR) enabled
+
+### Dev Mode Override
+
+To force dev mode in a packaged app:
+```bash
+LEMONCHAT_DEV_MODE=true npm start
+```
+
+Or use the dev mode script:
+```bash
+npm run start:dev
+```
+
+## Build Process
+
+### Full Build
+```bash
+npm run build
+```
+
+Steps:
+1. `npm run build:main` - Compile main process with TypeScript
+2. `npm run build:renderer` - Bundle renderer with Vite
+
+**Output**: `dist/` directory
+```
+dist/
+├── main/
+│   ├── main.js
+│   ├── auth/
+│   ├── capture/
+│   └── ...
+├── renderer/
+│   ├── index.html
+│   ├── assets/
+│   │   ├── index-[hash].js
+│   │   ├── index-[hash].css
+│   │   └── ...
+│   └── ...
+└── preload/
+    └── preload.js
+```
+
+### Swift Helper Build
+
+The native macOS audio helper must be built separately:
+
+```bash
+cd native/mac-audio-tap
+swift build --configuration release
+cp .build/release/mac-audio-tap ../bin/
+```
+
+**Automated in CI/CD**:
+- Pre-build hook in `package.json`
+- Binary bundled in electron-builder `files` array
+
+## Packaging
+
+### electron-builder Configuration
+
+[package.json](mdc:package.json) includes build config:
+```json
+{
+  "build": {
+    "appId": "com.lemonchat.capture-helper",
+    "productName": "LemonChat Capture Helper",
+    "files": [
+      "dist/**/*",
+      "native/bin/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icons/icon.png",
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist"
+    },
+    "win": {
+      "icon": "build/icons/icon.png",
+      "target": "nsis"
+    },
+    "linux": {
+      "icon": "build/icons/icon.png",
+      "target": "AppImage"
+    }
+  }
+}
+```
+
+### macOS Packaging
+
+```bash
+npm run package:mac
+```
+
+**Output**: `release/LemonChat Capture Helper-0.2.0-arm64.dmg`
+
+**Requirements**:
+- macOS entitlements for audio input
+- Code signing (optional, recommended)
+- Notarization (required for distribution)
+
+**Entitlements**: [build/entitlements.mac.plist](mdc:build/entitlements.mac.plist)
+```xml
+<key>com.apple.security.device.audio-input</key>
+<true/>
+<key>com.apple.security.device.camera</key>
+<true/>
+```
+
+### Windows Packaging
+
+```bash
+npm run package:win
+```
+
+**Output**: `release/LemonChat Capture Helper Setup 0.2.0.exe`
+
+**Installer**: NSIS (Nullsoft Scriptable Install System)
+- Auto-updates via electron-updater
+- Desktop shortcut
+- Start menu entry
+
+### Linux Packaging
+
+```bash
+npm run package:linux
+```
+
+**Output**: `release/LemonChat Capture Helper-0.2.0.AppImage`
+
+**Format**: AppImage (portable, no installation)
+
+## Versioning
+
+### Semantic Versioning
+
+Current version: `0.2.0` (Major.Minor.Patch)
+
+**Version Script**: [scripts/version.js](mdc:scripts/version.js)
+
+```bash
+# Increment patch (0.2.0 → 0.2.1)
+npm run version:patch
+
+# Increment minor (0.2.0 → 0.3.0)
+npm run version:minor
+
+# Increment major (0.2.0 → 1.0.0)
+npm run version:major
+
+# Interactive prompt
+npm run version
+```
+
+**Updates**:
+- `package.json` version field
+- Git tag (e.g., `v0.2.0`)
+- Displayed in UI (header badge)
+
+## Testing
+
+### Manual Testing Workflow
+
+1. **Build** - `npm run build`
+2. **Run** - `npm start`
+3. **Test Onboarding** - Delete `~/Library/Application Support/LemonHelper/onboarding.json`
+4. **Test OAuth** - Clear keychain entry for `lemonchat-capture-helper`
+5. **Test Capture** - Start/stop recording, check transcripts
+6. **Test Native Audio** - macOS 14.2+ only
+7. **Test Offline STT** - Download model, disconnect internet
+
+### Automated Testing (Future)
+
+Planned:
+- Jest for unit tests
+- Playwright for E2E tests
+- CI/CD with GitHub Actions
+
+## Debugging
+
+### Electron DevTools
+
+**Renderer Process**:
+- Open DevTools: `View → Toggle Developer Tools`
+- Console logs visible
+- Network tab for API calls
+
+**Main Process**:
+- Logs to terminal (stdout/stderr)
+- Use `console.log()` or `console.error()`
+- Attach Node.js debugger
+
+### Debug Environment Variables
+
+```bash
+# Enable verbose Electron logging
+DEBUG=electron* npm start
+
+# Enable renderer process debugging
+ELECTRON_ENABLE_LOGGING=1 npm start
+
+# Force dev mode
+LEMONCHAT_DEV_MODE=true npm start
+```
+
+### Common Issues
+
+**"Module not found"**:
+- Check imports use correct paths
+- Ensure dependencies are installed
+- Verify TypeScript compilation succeeded
+
+**"Protocol not registered"**:
+- Deep link only works in built app
+- Use `npm run package` and test the built app
+
+**"Permission denied"**:
+- macOS: Grant mic/screen recording in System Settings
+- Check entitlements.mac.plist includes required keys
+
+**"Native module not found"**:
+- Rebuild native modules: `npm rebuild`
+- Ensure electron version matches native module
+
+## Deployment
+
+### Distribution Channels
+
+**Development**:
+- Build locally
+- Share DMG/EXE directly
+- No auto-updates
+
+**Production**:
+- Sign and notarize (macOS)
+- Code sign (Windows)
+- Host on CDN or GitHub Releases
+- Enable auto-updates via electron-updater
+
+### Auto-Update Configuration
+
+**electron-updater** (planned):
+```json
+{
+  "publish": {
+    "provider": "github",
+    "owner": "jakerains",
+    "repo": "lemonchat-helper"
+  }
+}
+```
+
+**Check for updates**:
+```typescript
+import { autoUpdater } from 'electron-updater';
+
+autoUpdater.checkForUpdatesAndNotify();
+```
+
+## File Structure
+
+```
+lemonchat-helper/
+├── src/                    # Source code
+├── dist/                   # Compiled output
+├── build/                  # Build assets
+│   ├── icons/              # App icons
+│   └── entitlements.mac.plist
+├── native/                 # Native modules
+│   ├── bin/                # Compiled binaries
+│   └── mac-audio-tap/      # Swift source
+├── release/                # Packaged apps
+├── node_modules/           # Dependencies
+├── package.json            # Project metadata
+├── tsconfig.json           # TS config (renderer)
+├── tsconfig.main.json      # TS config (main)
+└── vite.config.ts          # Vite config
+```
+
+## CI/CD Pipeline (Future)
+
+Planned GitHub Actions workflow:
+
+```yaml
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-node@v3
+      - run: npm install
+      - run: npm run build
+      - run: npm run package
+      - uses: actions/upload-artifact@v3
+        with:
+          name: ${{ matrix.os }}-build
+          path: release/
+```

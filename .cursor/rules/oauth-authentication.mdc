@@ -1,0 +1,317 @@
+---
+description: OAuth 2.0 authentication flow and token management
+---
+
+# OAuth Authentication System
+
+## Overview
+
+LemonHelper authenticates with the LemonChat backend using **OAuth 2.0 with PKCE** (Proof Key for Code Exchange) for enhanced security.
+
+## Flow Diagram
+
+```
+1. User clicks "Sign In"
+   ↓
+2. Generate PKCE challenge (code_verifier + code_challenge)
+   ↓
+3. Open browser to LemonChat OAuth page
+   https://lemonch.at/api/oauth/authorize?
+     client_id=lemonchat-capture-helper
+     &response_type=code
+     &redirect_uri=lemonchat://oauth/callback
+     &scope=meetings:write+device:register
+     &code_challenge=<hash>
+     &code_challenge_method=S256
+     &state=<random>
+   ↓
+4. User authorizes in browser
+   ↓
+5. LemonChat redirects to landing page
+   /oauth/landing?code=<code>&state=<state>
+   ↓
+6. Landing page triggers deep link
+   lemonchat://oauth/callback?code=<code>&state=<state>
+   ↓
+7. Electron catches deep link
+   ↓
+8. Exchange code for tokens
+   POST /api/oauth/token
+   {
+     grant_type: "authorization_code",
+     code: "<code>",
+     client_id: "lemonchat-capture-helper",
+     redirect_uri: "lemonchat://oauth/callback",
+     code_verifier: "<original_verifier>"
+   }
+   ↓
+9. Store tokens securely
+   - Access token: In-memory
+   - Refresh token: OS keychain (via keytar)
+   ↓
+10. Authenticated! Use access token for API calls
+```
+
+## Key Components
+
+### OAuth Manager
+
+**Location**: [src/main/auth/oauth.ts](mdc:src/main/auth/oauth.ts)
+
+**Responsibilities**:
+- Generates PKCE challenge/verifier pairs
+- Opens system browser for authorization
+- Handles OAuth callback URLs
+- Exchanges authorization code for tokens
+
+**Custom PKCE Implementation**:
+```typescript
+// Generate random code verifier
+const codeVerifier = crypto.randomBytes(32).toString('base64url');
+
+// Generate code challenge (SHA256 hash)
+const challenge = crypto
+  .createHash('sha256')
+  .update(codeVerifier)
+  .digest('base64url');
+```
+
+### Token Manager
+
+**Location**: [src/main/auth/token-manager.ts](mdc:src/main/auth/token-manager.ts)
+
+**Responsibilities**:
+- Stores refresh token in OS keychain (keytar)
+- Caches access token in memory
+- Refreshes access token when expired
+- Provides access token to renderer
+
+**Token Storage**:
+```typescript
+// Secure storage (keytar uses OS keychain)
+import * as keytar from 'keytar';
+
+const SERVICE_NAME = 'lemonchat-capture-helper';
+const ACCOUNT_NAME = 'oauth-tokens';
+
+// Store refresh token
+await keytar.setPassword(SERVICE_NAME, ACCOUNT_NAME, refreshToken);
+
+// Retrieve refresh token
+const refreshToken = await keytar.getPassword(SERVICE_NAME, ACCOUNT_NAME);
+```
+
+### Deep Link Handler
+
+**Location**: [src/main/main.ts](mdc:src/main/main.ts)
+
+**Protocol Registration**:
+```typescript
+// Register lemonchat:// protocol
+if (process.defaultApp) {
+  app.setAsDefaultProtocolClient('lemonchat', process.execPath, [
+    path.resolve(process.argv[1]),
+  ]);
+} else {
+  app.setAsDefaultProtocolClient('lemonchat');
+}
+```
+
+**URL Handling**:
+```typescript
+// Handle when app is already running
+app.on('second-instance', (event, commandLine) => {
+  const url = commandLine.find(arg => arg.startsWith('lemonchat://'));
+  if (url) handleOAuthCallback(url);
+  
+  // Focus window
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
+// Handle on macOS
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  if (url.startsWith('lemonchat://')) handleOAuthCallback(url);
+});
+```
+
+## Backend Integration
+
+### Authorization Endpoint
+
+**LemonChat Route**: `app/api/oauth/authorize/route.ts`
+
+**Parameters**:
+- `client_id` - Must be `lemonchat-capture-helper`
+- `response_type` - Must be `code`
+- `redirect_uri` - Must be `lemonchat://oauth/callback`
+- `scope` - Space-separated: `meetings:write device:register`
+- `code_challenge` - SHA256 hash (base64url)
+- `code_challenge_method` - Must be `S256`
+- `state` - Random string for CSRF protection
+
+**Flow**:
+1. Validates parameters
+2. Checks user authentication (Stack Auth)
+3. Shows consent screen (if needed)
+4. Generates authorization code
+5. Redirects to `/oauth/landing` with code
+
+### Landing Page
+
+**LemonChat Route**: `app/(marketing)/oauth/landing/page.tsx`
+
+**Purpose**:
+- Intermediate page to trigger deep link
+- Shows "Opening LemonHelper..." message
+- Provides "Re-open desktop app" button if auto-launch fails
+- Styled to match LemonChat branding
+
+**Client Component**: [shared.tsx](mdc:app/(marketing)/oauth/landing/shared.tsx)
+```typescript
+useEffect(() => {
+  const deepLink = `lemonchat://oauth/callback?code=${code}&state=${state}`;
+  
+  // Automatically trigger deep link once
+  if (!attempted) {
+    window.location.href = deepLink;
+    setAttempted(true);
+  }
+}, [code, state]);
+```
+
+### Token Exchange Endpoint
+
+**LemonChat Route**: `app/api/oauth/token/route.ts`
+
+**Request**:
+```json
+{
+  "grant_type": "authorization_code",
+  "code": "<authorization_code>",
+  "client_id": "lemonchat-capture-helper",
+  "redirect_uri": "lemonchat://oauth/callback",
+  "code_verifier": "<original_code_verifier>"
+}
+```
+
+**Response**:
+```json
+{
+  "access_token": "eyJhbGc...",
+  "refresh_token": "eyJhbGc...",
+  "token_type": "Bearer",
+  "expires_in": 3600
+}
+```
+
+**Validation**:
+1. Verifies authorization code
+2. Validates code_verifier matches code_challenge
+3. Issues JWT access token (1 hour)
+4. Issues refresh token (30 days)
+
+### Token Refresh Endpoint
+
+**LemonChat Route**: `app/api/oauth/refresh/route.ts`
+
+**Request**:
+```json
+{
+  "grant_type": "refresh_token",
+  "refresh_token": "<refresh_token>",
+  "client_id": "lemonchat-capture-helper"
+}
+```
+
+**Response**:
+```json
+{
+  "access_token": "eyJhbGc...",
+  "token_type": "Bearer",
+  "expires_in": 3600
+}
+```
+
+## Security Considerations
+
+1. **PKCE** - Prevents authorization code interception
+2. **State Parameter** - Prevents CSRF attacks
+3. **Secure Storage** - Refresh tokens in OS keychain
+4. **No Client Secret** - Public client (can't keep secrets)
+5. **Short-Lived Access Tokens** - 1 hour expiry
+6. **Long-Lived Refresh Tokens** - 30 day expiry
+7. **HTTPS Only** - Production OAuth endpoints
+
+## Usage in Renderer
+
+### Get Access Token
+```typescript
+const token = await window.electronAPI.auth.getAccessToken();
+if (!token) {
+  // User not authenticated, show login screen
+}
+```
+
+### Initiate Login
+```typescript
+await window.electronAPI.auth.login();
+// Browser opens, user authorizes, callback handled automatically
+```
+
+### Listen for Auth Events
+```typescript
+window.electronAPI.auth.onCallback((result) => {
+  if (result.success) {
+    console.log('Authentication successful!');
+    setIsAuthenticated(true);
+  } else {
+    console.error('Authentication failed:', result.error);
+  }
+});
+```
+
+### Logout
+```typescript
+await window.electronAPI.auth.logout();
+// Clears tokens from memory and keychain
+```
+
+## Development vs Production
+
+### Development (localhost:3000)
+```typescript
+const authUrl = process.env.LEMONCHAT_DEV_MODE === 'true'
+  ? 'http://localhost:3000'
+  : 'https://lemonch.at';
+```
+
+### Production (lemonch.at)
+- OAuth endpoints at `https://lemonch.at/api/oauth/*`
+- Deep link protocol: `lemonchat://`
+- Tokens stored securely in keychain
+
+## Troubleshooting
+
+### Deep Link Not Working
+- Ensure app is built (not just `npm start`)
+- Check protocol is registered: `app.setAsDefaultProtocolClient('lemonchat')`
+- Verify `Info.plist` includes `CFBundleURLTypes` (macOS)
+
+### "Invalid Redirect URI"
+- Must match exactly: `lemonchat://oauth/callback`
+- No trailing slashes
+- Protocol must be registered
+
+### Tokens Not Persisting
+- Check keytar is installed: `npm list keytar`
+- Ensure OS keychain is accessible
+- Verify `sandbox: false` in BrowserWindow config
+
+### Infinite "Open LemonHelper" Loop
+- Landing page should only trigger deep link once
+- Use `attempted` state to prevent re-triggering
+- Clear landing page after successful callback

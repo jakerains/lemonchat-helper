@@ -1,0 +1,234 @@
+---
+description: Electron app architecture patterns and IPC communication
+---
+
+# Electron Architecture Patterns
+
+## Process Model
+
+LemonHelper follows Electron's **multi-process architecture**:
+
+1. **Main Process** - Node.js environment, full system access
+2. **Renderer Process** - Chromium browser, sandboxed
+3. **Preload Script** - Bridge between main and renderer (contextBridge)
+
+## File Organization
+
+### Main Process (`src/main/`)
+- [main.ts](mdc:src/main/main.ts) - Entry point, window management, protocol handlers
+- `auth/` - OAuth manager, token storage (keytar)
+- `capture/` - Audio managers, native audio bridge
+- `ipc/` - IPC handler registration
+- `storage/` - Local file storage for recordings
+
+### Renderer Process (`src/renderer/`)
+- [App.tsx](mdc:src/renderer/App.tsx) - Root component, authentication state
+- `components/` - React UI components
+- `services/` - Audio capture, STT, upload, model management
+- `workers/` - Web Workers for CPU-intensive tasks (transcription)
+
+### Preload Script (`src/preload/`)
+- [preload.ts](mdc:src/preload/preload.ts) - Exposes safe APIs via `contextBridge`
+
+## IPC Communication Pattern
+
+### 1. Main Process - Register Handler
+```typescript
+// src/main/ipc/handlers.ts
+import { ipcMain } from 'electron';
+
+export function setupIPCHandlers() {
+  ipcMain.handle('category:action', async (event, args) => {
+    // Process request
+    return { success: true, data: result };
+  });
+}
+```
+
+### 2. Preload - Expose API
+```typescript
+// src/preload/preload.ts
+import { contextBridge, ipcRenderer } from 'electron';
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  category: {
+    action: (args: any) => ipcRenderer.invoke('category:action', args),
+  },
+});
+```
+
+### 3. Renderer - Invoke
+```typescript
+// src/renderer/components/SomeComponent.tsx
+const result = await window.electronAPI.category.action(args);
+if (result.success) {
+  // Handle response
+}
+```
+
+## IPC API Categories
+
+### Auth API (`window.electronAPI.auth`)
+- `login()` - Initiates OAuth flow
+- `getAccessToken()` - Returns cached access token
+- `logout()` - Clears tokens
+- `onCallback(callback)` - OAuth callback listener
+
+### System API (`window.electronAPI.system`)
+- `getPlatform()` - Returns OS platform
+- `getVersion()` - Returns app version
+
+### Capture API (`window.electronAPI.capture`)
+- `checkPermissions()` - Check mic/screen recording
+- `requestPermissions()` - Request missing permissions
+
+### Onboarding API (`window.electronAPI.onboarding`)
+- `getState()` - Get onboarding progress
+- `saveState(state)` - Save onboarding progress
+- `resetOnboarding()` - Clear onboarding state
+- `checkPermissions()` - Platform-specific permission checks
+- `detectVirtualDriver()` - Find BlackHole, Soundflower, etc.
+- `installHomebrewDriver(package)` - Install via Homebrew
+
+### Storage API (`window.electronAPI.storage`)
+- `init(customPath?)` - Initialize storage location
+- `getPath()` - Get current storage path
+- `selectLocation()` - Show directory picker
+- `saveRecording(params)` - Save audio recording
+- `getRecordings(limit?)` - List recordings
+- `deleteRecording(id)` - Remove recording
+
+### Native Audio API (`window.electronAPI.nativeAudio`)
+- `isAvailable()` - Check macOS 14.2+ support
+- `listProcesses()` - Enumerate audio-capable processes
+- `start(options)` - Start native audio capture
+- `stop()` - Stop capture
+- `onData(callback)` - Audio chunk listener
+- `onError(callback)` - Error listener
+- `onEnded(callback)` - End listener
+
+### Settings API (`window.electronAPI.settings`)
+- `getPreferences()` - Load user preferences
+- `savePreferences(prefs)` - Save preferences
+- `getOfflineModels()` - List available STT models
+- `openPermissionSupport()` - Open system settings
+
+## Event-Based Communication
+
+For **main → renderer** events, use `webContents.send()`:
+
+```typescript
+// Main process
+mainWindow.webContents.send('event:name', data);
+
+// Renderer process (via preload)
+const cleanup = window.electronAPI.category.onEvent((data) => {
+  console.log('Received:', data);
+});
+
+// Clean up listener
+cleanup();
+```
+
+## Security Best Practices
+
+1. **Never expose `ipcRenderer` directly** - Always use `contextBridge`
+2. **Validate all IPC inputs** - Main process should sanitize args
+3. **Use `invoke/handle` for request-response** - Not `send/on`
+4. **Keep preload minimal** - Only expose necessary APIs
+5. **Enable `contextIsolation: true`** - Required for security
+
+## Window Management
+
+### Creating Windows
+```typescript
+// src/main/main.ts
+const mainWindow = new BrowserWindow({
+  width: 900,
+  height: 700,
+  webPreferences: {
+    nodeIntegration: false,      // NEVER enable
+    contextIsolation: true,       // ALWAYS enable
+    preload: path.join(__dirname, '../preload/preload.js'),
+    sandbox: false,               // Only if using native modules (keytar)
+  },
+});
+```
+
+### Deep Link Protocol
+```typescript
+// Register lemonchat:// protocol
+app.setAsDefaultProtocolClient('lemonchat');
+
+// Handle URLs when app is already running
+app.on('second-instance', (event, commandLine) => {
+  const url = commandLine.find(arg => arg.startsWith('lemonchat://'));
+  if (url) handleOAuthCallback(url);
+});
+
+// Handle URLs on macOS
+app.on('open-url', (event, url) => {
+  if (url.startsWith('lemonchat://')) handleOAuthCallback(url);
+});
+```
+
+## Build Configuration
+
+### TypeScript Compilation
+- Main process: `tsconfig.main.json` → `dist/main/`
+- Renderer: Vite → `dist/renderer/`
+- Preload: Part of main compilation → `dist/preload/`
+
+### Electron Builder
+```json
+{
+  "build": {
+    "appId": "com.lemonchat.capture-helper",
+    "files": [
+      "dist/**/*",
+      "native/bin/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "entitlements": "build/entitlements.mac.plist",
+      "hardenedRuntime": true
+    }
+  }
+}
+```
+
+## Common Patterns
+
+### Service Initialization
+```typescript
+// Renderer service pattern
+class SomeService {
+  async init() {
+    // Initialize with IPC calls
+    const config = await window.electronAPI.category.getConfig();
+    this.setup(config);
+  }
+}
+```
+
+### State Persistence
+```typescript
+// Main process
+const userDataPath = app.getPath('userData');
+const statePath = path.join(userDataPath, 'state.json');
+
+// Renderer process
+await window.electronAPI.storage.saveState(state);
+```
+
+### Error Handling
+```typescript
+// Main process handlers should catch errors
+ipcMain.handle('risky:operation', async (event, args) => {
+  try {
+    return { success: true, data: await riskyOperation(args) };
+  } catch (error) {
+    return { success: false, error: (error as Error).message };
+  }
+});
+```

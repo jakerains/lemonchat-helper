@@ -1,0 +1,316 @@
+---
+globs: src/renderer/components/**/*.tsx
+---
+
+# UI Component Guidelines
+
+## Component Library
+
+LemonHelper uses **Shadcn UI** components built on **Radix UI** primitives with **Tailwind CSS** styling.
+
+**DO NOT** create custom UI components when Shadcn equivalents exist.
+
+## Design System
+
+### Colors (Tailwind CSS Variables)
+
+Defined in [src/renderer/styles/app.css](mdc:src/renderer/styles/app.css):
+
+```css
+:root {
+  --background: 0 0% 100%;
+  --foreground: 222.2 84% 4.9%;
+  --card: 0 0% 100%;
+  --card-foreground: 222.2 84% 4.9%;
+  --primary: 142 86% 28%;      /* LemonChat green */
+  --primary-foreground: 0 0% 100%;
+  --muted: 210 40% 96.1%;
+  --muted-foreground: 215.4 16.3% 46.9%;
+  --border: 214.3 31.8% 91.4%;
+  /* ... */
+}
+
+.dark {
+  --background: 222.2 84% 4.9%;
+  --foreground: 210 40% 98%;
+  /* ... */
+}
+```
+
+### Typography
+- Headings: `text-2xl font-bold`, `text-xl font-semibold`
+- Body: `text-base`, `text-sm`
+- Muted: `text-muted-foreground`
+- Links: `text-primary underline`
+
+### Spacing
+- Consistent: `gap-2`, `gap-3`, `gap-4`, `gap-6`
+- Padding: `p-2`, `p-4`, `p-6`
+- Margins: `m-0`, `mt-4`, `mb-6`
+
+## Available Shadcn Components
+
+Located in `src/renderer/components/ui/`:
+
+- [Button](mdc:src/renderer/components/ui/button.tsx) - Primary actions
+- [Card](mdc:src/renderer/components/ui/card.tsx) - Content containers
+- [Alert](mdc:src/renderer/components/ui/alert.tsx) - Status messages
+- [Badge](mdc:src/renderer/components/ui/badge.tsx) - Labels and tags
+- [Progress](mdc:src/renderer/components/ui/progress.tsx) - Loading indicators
+- [Select](mdc:src/renderer/components/ui/select.tsx) - Dropdowns
+- [Slider](mdc:src/renderer/components/ui/slider.tsx) - Range inputs
+- [Switch](mdc:src/renderer/components/ui/switch.tsx) - Toggle switches
+- [Dialog](mdc:src/renderer/components/ui/dialog.tsx) - Modals
+
+**Usage Example**:
+```tsx
+import { Button } from '../ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
+import { Alert, AlertTitle, AlertDescription } from '../ui/alert';
+
+<Card>
+  <CardHeader>
+    <CardTitle>Audio Capture</CardTitle>
+  </CardHeader>
+  <CardContent>
+    <Alert>
+      <AlertTitle>Success</AlertTitle>
+      <AlertDescription>Recording started</AlertDescription>
+    </Alert>
+    <Button variant="primary" onClick={handleClick}>
+      Start Capture
+    </Button>
+  </CardContent>
+</Card>
+```
+
+## Component Structure
+
+### Main Screens
+- [LoginScreen.tsx](mdc:src/renderer/components/Auth/LoginScreen.tsx) - Authentication UI
+- [CaptureScreen.tsx](mdc:src/renderer/components/Capture/CaptureScreen.tsx) - Main capture interface
+- [OnboardingWizard.tsx](mdc:src/renderer/components/Onboarding/OnboardingWizard.tsx) - First-time setup
+
+### Onboarding Steps
+Each step is a separate component in `src/renderer/components/Onboarding/steps/`:
+- `Step1Welcome.tsx` - Welcome message
+- `Step2Permissions.tsx` - Mic/screen recording permissions
+- `Step2StorageLocation.tsx` - Choose recording storage location
+- `Step3ModelDownload.tsx` - Download offline STT models
+- `Step3VirtualDriver.tsx` - Native audio or virtual driver setup
+- `Step4AudioSetup.tsx` - Multi-output device configuration
+- `Step5DeviceTest.tsx` - Test audio devices
+- `Step6Authentication.tsx` - OAuth login
+- `Step7Complete.tsx` - Onboarding complete
+
+### Settings
+- [SettingsPanel.tsx](mdc:src/renderer/components/Settings/SettingsPanel.tsx) - App settings modal
+
+## Styling Patterns
+
+### Layout
+```tsx
+// Main container
+<div className="capture-screen">
+  <header className="app-header">...</header>
+  <main className="capture-main">...</main>
+</div>
+
+// Grid layout
+<div className="grid grid-cols-2 gap-4">
+  <div>Left</div>
+  <div>Right</div>
+</div>
+
+// Flex layout
+<div className="flex items-center gap-2">
+  <span>Icon</span>
+  <span>Text</span>
+</div>
+```
+
+### Forms
+```tsx
+<div className="form-group">
+  <label htmlFor="input-id" className="text-sm font-medium">
+    Label
+  </label>
+  <input
+    id="input-id"
+    type="text"
+    className="form-control"
+    value={value}
+    onChange={(e) => setValue(e.target.value)}
+  />
+</div>
+```
+
+### Buttons
+```tsx
+// Primary action
+<Button variant="default" size="default">
+  Primary Action
+</Button>
+
+// Secondary action
+<Button variant="outline" size="sm">
+  Secondary
+</Button>
+
+// Destructive action
+<Button variant="destructive">
+  Delete
+</Button>
+
+// Ghost (minimal)
+<Button variant="ghost">
+  Cancel
+</Button>
+```
+
+### Loading States
+```tsx
+{isLoading ? (
+  <div className="flex items-center gap-3 rounded-lg border border-border bg-muted p-4">
+    <span className="inline-flex h-2.5 w-2.5 animate-ping rounded-full bg-primary" />
+    <p className="text-sm text-muted-foreground">Loading...</p>
+  </div>
+) : (
+  <div>Content</div>
+)}
+```
+
+## Dark Mode
+
+Dark mode is **enabled by default** via class on `documentElement`:
+
+```typescript
+// src/renderer/main.tsx
+document.documentElement.classList.add('dark');
+```
+
+Components automatically adapt using CSS variables:
+```css
+.card {
+  background-color: hsl(var(--card));
+  color: hsl(var(--card-foreground));
+}
+```
+
+## Responsive Design
+
+### Mobile-First Approach
+```tsx
+<div className="
+  w-full           {/* Mobile: full width */}
+  md:w-1/2         {/* Tablet: half width */}
+  lg:w-1/3         {/* Desktop: third width */}
+">
+  Content
+</div>
+```
+
+### Breakpoints
+- `sm`: 640px
+- `md`: 768px
+- `lg`: 1024px
+- `xl`: 1280px
+
+## State Management
+
+### Local State (useState)
+```tsx
+const [isCapturing, setIsCapturing] = useState(false);
+const [volumeLevel, setVolumeLevel] = useState(0);
+```
+
+### Refs (useRef)
+```tsx
+// Services that persist across renders
+const audioServiceRef = useRef<AudioCaptureService>();
+const sttServiceRef = useRef<CloudSTTService>();
+
+// DOM references
+const canvasRef = useRef<HTMLCanvasElement>(null);
+```
+
+### Effects (useEffect)
+```tsx
+useEffect(() => {
+  // Initialize on mount
+  initializeServices();
+  
+  // Cleanup on unmount
+  return () => cleanup();
+}, []); // Empty deps = run once
+
+useEffect(() => {
+  // Run when isCapturing changes
+  if (isCapturing) {
+    startDurationTimer();
+  } else {
+    stopDurationTimer();
+  }
+}, [isCapturing]);
+```
+
+## Best Practices
+
+1. **Use Shadcn components** - Don't reinvent the wheel
+2. **Follow Tailwind naming** - Use utility classes, not custom CSS
+3. **Keep components small** - Single responsibility principle
+4. **Extract reusable logic** - Custom hooks for shared behavior
+5. **Type everything** - Use TypeScript interfaces for props
+6. **Handle loading states** - Show spinners, disable buttons
+7. **Handle error states** - Show alerts, log to console
+8. **Clean up effects** - Remove listeners, cancel timers
+9. **Use semantic HTML** - `<button>` not `<div onClick>`
+10. **Accessibility** - `aria-label`, keyboard navigation
+
+## Component Template
+
+```tsx
+import React, { useState, useEffect } from 'react';
+import { Button } from '../ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
+
+interface MyComponentProps {
+  title: string;
+  onAction: () => void;
+}
+
+export function MyComponent({ title, onAction }: MyComponentProps) {
+  const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    // Initialize
+    return () => {
+      // Cleanup
+    };
+  }, []);
+
+  async function handleClick() {
+    setIsLoading(true);
+    try {
+      await onAction();
+    } catch (error) {
+      console.error('Action failed:', error);
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Button onClick={handleClick} disabled={isLoading}>
+          {isLoading ? 'Loading...' : 'Click Me'}
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+```

@@ -1,0 +1,96 @@
+---
+alwaysApply: true
+---
+
+# LemonChat Capture Helper - Project Overview
+
+## What is LemonHelper?
+
+LemonHelper (formerly LemonChat Capture Helper) is an **Electron desktop application** that captures microphone and system audio during meetings (Zoom, Teams, Google Meet, etc.) and streams real-time transcriptions to the LemonChat backend.
+
+## Core Technology Stack
+
+- **Framework**: Electron 31+ with TypeScript
+- **Build**: Vite for renderer, TypeScript compiler for main process
+- **UI**: React 18+ with Shadcn UI components and Tailwind CSS
+- **Audio**: Web Audio API + Native macOS Core Audio (14.2+)
+- **Transcription**: Cloud STT (Deepgram/AssemblyAI) + Local Whisper.cpp/Transformers.js
+- **Storage**: Local IndexedDB + Opus-compressed recordings
+- **Auth**: OAuth 2.0 with PKCE flow to LemonChat backend
+
+## Project Structure
+
+```
+lemonchat-helper/
+├── src/
+│   ├── main/           # Electron main process (Node.js)
+│   │   ├── auth/       # OAuth, token management
+│   │   ├── capture/    # Audio managers, native bridge
+│   │   ├── ipc/        # IPC handlers
+│   │   └── storage/    # Local file storage
+│   ├── renderer/       # Electron renderer (Browser)
+│   │   ├── components/ # React components
+│   │   ├── services/   # Audio, STT, upload services
+│   │   └── workers/    # Web Workers for transcription
+│   └── preload/        # IPC bridge (contextBridge)
+├── native/
+│   └── mac-audio-tap/  # Swift helper for macOS native audio
+├── build/              # Electron build assets (icons, entitlements)
+└── dist/               # Compiled output
+```
+
+## Key Features
+
+1. **Native macOS Audio Capture** (14.2+) - No third-party drivers needed
+2. **Virtual Driver Support** (BlackHole, VB-Audio) - Fallback for older systems
+3. **Dual STT Paths** - Cloud (real-time) + Local (offline, privacy)
+4. **Onboarding Wizard** - Guided setup for permissions and drivers
+5. **Local Audio Storage** - Opus-compressed recordings with metadata
+6. **OAuth Authentication** - Secure integration with LemonChat backend
+7. **Live Captions** - Real-time transcription display
+8. **Auto-Upload** - Background queue for meeting transcripts
+
+## Critical Design Patterns
+
+### Main/Renderer Process Communication
+```typescript
+// Main process registers handlers
+ipcMain.handle('channel:action', async (event, args) => { ... });
+
+// Renderer invokes via preload
+const result = await window.electronAPI.category.action(args);
+```
+
+### Native Audio Flow
+```
+System Audio → Core Audio Tap → Swift Helper → 
+→ Electron Main → IPC → Renderer → STT Pipeline
+```
+
+### Authentication Flow
+```
+Renderer → OAuth URL → Browser → Callback → 
+→ Deep Link (lemonchat://) → Token Manager → Keytar
+```
+
+## Version Management
+
+- Current version: **v0.2.0**
+- Versioning scripts: `npm run version:patch|minor|major`
+- Build outputs include version in UI and package metadata
+
+## Development vs Production
+
+- **Dev Mode**: `npm run dev` - Points to `localhost:3000`
+- **Prod Mode**: `npm run package` - Points to `https://lemonch.at`
+- **Dev Override**: Set `LEMONCHAT_DEV_MODE=true` even in packaged builds
+
+## Important Environment Variables
+
+- `NODE_ENV` - development/production
+- `LEMONCHAT_DEV_MODE` - Force dev mode in packaged apps
+
+## Related Projects
+
+- **LemonChat Backend**: Main Next.js app at `/Users/jakerains/Projects/PJ-Vercel-LemonChat`
+- This helper authenticates with and uploads to that backend
